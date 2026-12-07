@@ -86,6 +86,7 @@ jobs:
           path: out_android
 
   build-ios:
+    if: ${{ github.ref_name != 'small-exports' }}
     strategy:
       fail-fast: false
       matrix:
