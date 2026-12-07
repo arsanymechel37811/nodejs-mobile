@@ -1,0 +1,8 @@
+{
+  global:
+    napi_*;
+    node_api_*;
+    _ZN4node5StartEiPPc;
+  local:
+    *;
+};

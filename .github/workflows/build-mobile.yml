@@ -2,7 +2,7 @@ name: Build
 
 on:
   push:
-    branches: [main]
+    branches: [main, small-exports]
   pull_request:
     branches: [main]
 
@@ -55,6 +55,30 @@ jobs:
         run: |
           ./tools/android_build.sh $MY_ANDROID_NDK_HOME $ANDROID_TARGET_SDK_VERSION $TARGET_ARCH
           rm -rf ./out_android/libnode
+
+      - name: Relink libnode with a small export table
+        env:
+          MY_ANDROID_NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
+          LDFLAGS: '-Wl,-z,max-page-size=16384 -Wl,--version-script=${{ github.workspace }}/tools/android-libnode.map -Wl,--hash-style=gnu -Wl,--pack-dyn-relocs=android'
+        run: |
+          case "$TARGET_ARCH" in
+            arm) ABI=armeabi-v7a ;;
+            arm64) ABI=arm64-v8a ;;
+            *) ABI=$TARGET_ARCH ;;
+          esac
+          BIN="$MY_ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          echo "before: $(stat -c %s out_android/$ABI/libnode.so) bytes, $($BIN/llvm-nm -D --defined-only out_android/$ABI/libnode.so | wc -l) exports"
+          rm -f out/Release/lib.target/libnode.so out/Release/obj.target/libnode.so
+          make -C out BUILDTYPE=Release libnode
+          if [ -f out/Release/lib.target/libnode.so ]; then OUT=out/Release/lib.target/libnode.so; else OUT=out/Release/obj.target/libnode.so; fi
+          SYMS=$($BIN/llvm-nm -D --defined-only "$OUT")
+          EXPORTS=$(echo "$SYMS" | wc -l)
+          echo "after: $(stat -c %s $OUT) bytes, $EXPORTS exports"
+          echo "$SYMS" | grep ' _ZN4node5StartEiPPc$'
+          [ "$EXPORTS" -lt 1000 ]
+          $BIN/llvm-readelf -d "$OUT" | grep -E 'NEEDED|SONAME|HASH|ANDROID_REL|RELACOUNT|RELCOUNT'
+          $BIN/llvm-readelf -l -W "$OUT" | grep LOAD
+          cp "$OUT" "out_android/$ABI/libnode.so"
 
       - uses: actions/upload-artifact@v4
         with:
