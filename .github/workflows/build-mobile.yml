@@ -86,14 +86,13 @@ jobs:
           path: out_android
 
   build-ios:
-    if: ${{ github.ref_name != 'small-exports' }}
     strategy:
       fail-fast: false
       matrix:
         config:
-          - { os: macos-13, target_arch: arm64, xcode: 15.2 }
-          - { os: macos-14, target_arch: arm64-simulator, xcode: 15.4 }
-          - { os: macos-13, target_arch: x64-simulator, xcode: 15.2 }
+          - { os: macos-15, target_arch: arm64, xcode: 16.2 }
+          - { os: macos-15, target_arch: arm64-simulator, xcode: 16.2 }
+          - { os: macos-15-intel, target_arch: x64-simulator, xcode: 16.2 }
 
     runs-on: ${{ matrix.config.os }}
     env:
@@ -122,6 +121,10 @@ jobs:
         with:
           xcode-select-version: ${{ matrix.config.xcode }}
 
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
       # Python 3.12 (chosen by configure.py) doesn't have support for distutils
       # https://github.com/nodejs/node-gyp/issues/2869 workaround
       - name: Build
@@ -131,10 +134,66 @@ jobs:
           python3.12 -m pip install setuptools
           ./tools/ios_framework_prepare.sh $TARGET_ARCH
 
+      - name: Relink NodeMobile with a small export table
+        run: |
+          case "$TARGET_ARCH" in
+            arm64) SDK=iphoneos; ARCH=arm64; DIR=iphoneos-arm64; DROP="libbase64_avx.a libbase64_avx2.a libbase64_sse41.a libbase64_sse42.a libbase64_ssse3.a" ;;
+            arm64-simulator) SDK=iphonesimulator; ARCH=arm64; DIR=iphonesimulator-arm64; DROP="libbase64_avx.a libbase64_avx2.a libbase64_sse41.a libbase64_sse42.a libbase64_ssse3.a" ;;
+            x64-simulator) SDK=iphonesimulator; ARCH=x86_64; DIR=iphonesimulator-x64; DROP="libbase64_neon64.a libzlib_inflate_chunk_simd.a" ;;
+          esac
+          PROJ=tools/ios-framework/NodeMobile.xcodeproj
+          OUT=out_ios_$TARGET_ARCH/$DIR/Release-$SDK
+          NEW=out_small/Release-$SDK
+          B=out_before/NodeMobile.framework/NodeMobile
+          A=$NEW/NodeMobile.framework/NodeMobile
+          rm -rf out_before out_small
+          mkdir out_before
+          cp -R $OUT/NodeMobile.framework out_before/
+          cp $PROJ/project.pbxproj project.pbxproj.bak
+          for f in $DROP; do grep -vF "$f" $PROJ/project.pbxproj > temp && mv temp $PROJ/project.pbxproj; done
+          xcodebuild build -project $PROJ -target NodeMobile -configuration Release -arch $ARCH -sdk $SDK \
+            SYMROOT=$PWD/out_small EXPORTED_SYMBOLS_FILE=$PWD/tools/ios-nodemobile.exp > relink.log 2>&1 || { tail -100 relink.log; exit 1; }
+          mv project.pbxproj.bak $PROJ/project.pbxproj
+          grep -m1 -o -- '-exported_symbols_list [^ ]*' relink.log
+          cp $A out_small/exports-only
+          strip -S -x $A
+          if codesign -dv $B 2>/dev/null && ! codesign -v $A 2>/dev/null; then codesign --force --sign - $A; fi
+          measure() {
+            load=$(otool -l "$1")
+            trie=$(echo "$load" | awk '/export_size/ {print $2; exit}')
+            [ -n "$trie" ] || trie=$(echo "$load" | awk '/LC_DYLD_EXPORTS_TRIE/ {f=1} f && /datasize/ {print $2; exit}')
+            echo "$(stat -f %z "$1") bytes, gzip $(gzip -6 -c "$1" | wc -c | tr -d ' '), $(nm -gU "$1" | wc -l | tr -d ' ') exports, export trie $trie, weak binds $(echo "$load" | awk '/weak_bind_size/ {print $2; exit}'), symbols $(echo "$load" | awk '/nsyms/ {print $2; exit}'), strings $(echo "$load" | awk '/strsize/ {print $2; exit}')"
+          }
+          for v in "before:$B" "exports only:out_small/exports-only" "after:$A"; do
+            line="NodeMobile $TARGET_ARCH ${v%%:*}: $(measure ${v#*:})"
+            echo "::notice::$line"
+            echo "$line" >> $GITHUB_STEP_SUMMARY
+          done
+          nm -gU $A | awk '{print $NF}' | sort > after.txt
+          nm -gU $B | awk '{print $NF}' | grep -E '^_(napi|node_api)_' | sort > want.txt
+          grep -E '^_(napi|node_api)_' after.txt | diff want.txt -
+          grep -qx _node_start after.txt
+          grep -qx __ZN4node5StartEiPPc after.txt
+          [ $(wc -l < after.txt) -lt 1000 ]
+          if [ -d $NEW/NodeMobile.framework.dSYM ]; then
+            [ "$(dwarfdump --uuid $A | awk '{print $2}')" = "$(dwarfdump --uuid $NEW/NodeMobile.framework.dSYM | awk '{print $2}')" ]
+          else
+            echo "::warning::no dSYM for $TARGET_ARCH"
+          fi
+          du -sh out_before/NodeMobile.framework $NEW/*
+          rm -rf $OUT/NodeMobile.framework $OUT/NodeMobile.framework.dSYM
+          cp -R $NEW/NodeMobile.framework $OUT/
+          if [ -d $NEW/NodeMobile.framework.dSYM ]; then cp -R $NEW/NodeMobile.framework.dSYM $OUT/; fi
+
       - uses: actions/upload-artifact@v4
         with:
           name: node-ios-${{ env.TARGET_ARCH }}
           path: out_ios_${{ env.TARGET_ARCH }}
+
+      - name: Smoke test on the iOS simulator
+        if: ${{ matrix.config.target_arch == 'arm64-simulator' }}
+        continue-on-error: true
+        run: bash tools/ios-smoke/run.sh "$PWD/out_before" "$PWD/out_ios_arm64-simulator/iphonesimulator-arm64/Release-iphonesimulator"
 
   combine-android:
     strategy:
@@ -191,7 +250,7 @@ jobs:
     strategy:
       matrix:
         config:
-          - { os: macos-14, xcode: 15.4 }
+          - { os: macos-15, xcode: 16.2 }
     runs-on: ${{ matrix.config.os }}
     needs: build-ios
     steps:
@@ -203,6 +262,10 @@ jobs:
         uses: mobiledevops/xcode-select-version-action@v1
         with:
           xcode-select-version: ${{ matrix.config.xcode }}
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
 
       - uses: actions/download-artifact@v4
         with:
@@ -234,6 +297,11 @@ jobs:
         with:
           name: nodejs-mobile-ios
           path: artifacts
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nodejs-mobile-ios-dsym
+          path: out_ios/iphoneos-arm64/Release-iphoneos/*.dSYM
 
       - uses: geekyeggo/delete-artifact@v5
         with:
