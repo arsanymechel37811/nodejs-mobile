@@ -90,8 +90,8 @@ jobs:
       fail-fast: false
       matrix:
         config:
-          - { os: macos-15, target_arch: arm64, xcode: 16.2 }
-          - { os: macos-15, target_arch: arm64-simulator, xcode: 16.2 }
+          - { os: macos-15-intel, target_arch: arm64, xcode: 16.2 }
+          - { os: macos-15-intel, target_arch: arm64-simulator, xcode: 16.2 }
           - { os: macos-15-intel, target_arch: x64-simulator, xcode: 16.2 }
 
     runs-on: ${{ matrix.config.os }}
@@ -191,9 +191,9 @@ jobs:
           path: out_ios_${{ env.TARGET_ARCH }}
 
       - name: Smoke test on the iOS simulator
-        if: ${{ matrix.config.target_arch == 'arm64-simulator' }}
+        if: ${{ matrix.config.target_arch == 'x64-simulator' }}
         continue-on-error: true
-        run: bash tools/ios-smoke/run.sh "$PWD/out_before" "$PWD/out_ios_arm64-simulator/iphonesimulator-arm64/Release-iphonesimulator"
+        run: bash tools/ios-smoke/run.sh "$PWD/out_before" "$PWD/out_ios_x64-simulator/iphonesimulator-x64/Release-iphonesimulator"
 
   combine-android:
     strategy:
@@ -250,7 +250,7 @@ jobs:
     strategy:
       matrix:
         config:
-          - { os: macos-15, xcode: 16.2 }
+          - { os: macos-15-intel, xcode: 16.2 }
     runs-on: ${{ matrix.config.os }}
     needs: build-ios
     steps:

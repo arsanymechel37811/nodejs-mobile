@@ -11,7 +11,7 @@ SDK=$(xcrun --sdk iphonesimulator --show-sdk-path)
 
 for variant in before after; do
   if [ "$variant" = before ]; then DIR=$BEFORE; else DIR=$AFTER; fi
-  xcrun --sdk iphonesimulator clang -target arm64-apple-ios13.0-simulator -isysroot "$SDK" -O2 \
+  xcrun --sdk iphonesimulator clang -target "$(uname -m)-apple-ios13.0-simulator" -isysroot "$SDK" -O2 \
     -I "$WORK/include" -F "$DIR" -framework NodeMobile -Wl,-rpath,"$DIR" \
     -o "$WORK/smoke-$variant" "$ROOT/tools/ios-smoke/smoke.c"
 done
